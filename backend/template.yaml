@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Sky Data Bogota - Environmental Monitoring API
+  FastAPI application deployed on AWS Lambda
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.11
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        ENVIRONMENT: !Ref Environment
+        AWS_REGION: !Ref AWS::Region
+        DB_SECRET_NAME: !Ref DBSecretName
+
+Parameters:
+  Environment:
+    Type: String
+    Default: development
+    AllowedValues:
+      - development
+      - staging
+      - production
+    Description: Deployment environment
+
+  DBSecretName:
+    Type: String
+    Default: sky-data-db-credentials
+    Description: Name of the AWS Secrets Manager secret containing database credentials
+
+  VpcId:
+    Type: String
+    Default: ""
+    Description: VPC ID for Lambda function (optional, required for RDS in VPC)
+
+  SubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Comma-delimited list of subnet IDs (optional, required for RDS in VPC)
+
+  SecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Comma-delimited list of security group IDs (optional)
+
+Conditions:
+  UseVPC: !Not [!Equals [!Ref VpcId, ""]]
+
+Resources:
+  SkyDataAPIFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub sky-data-api-${Environment}
+      CodeUri: .
+      Handler: app.main.handler
+      Description: Sky Data Bogota Environmental Monitoring API
+      Environment:
+        Variables:
+          PYTHONPATH: /var/task
+      VpcConfig: !If
+        - UseVPC
+        - SubnetIds: !Ref SubnetIds
+          SecurityGroupIds: !Ref SecurityGroupIds
+        - !Ref AWS::NoValue
+      Policies:
+        - Statement:
+          - Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+            Resource:
+              - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${DBSecretName}*
+          - Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: '*'
+      Events:
+        RootAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SkyDataAPIGateway
+            Path: /
+            Method: GET
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SkyDataAPIGateway
+            Path: /api/v1/health
+            Method: GET
+        StationsGeoJSON:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SkyDataAPIGateway
+            Path: /api/v1/stations/geojson
+            Method: GET
+        StationByIdGeoJSON:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SkyDataAPIGateway
+            Path: /api/v1/stations/{station_id}/geojson
+            Method: GET
+        ProxyAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SkyDataAPIGateway
+            Path: /{proxy+}
+            Method: ANY
+
+  SkyDataAPIGateway:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub sky-data-api-gateway-${Environment}
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET, POST, PUT, DELETE, OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      DefinitionBody:
+        swagger: "2.0"
+        info:
+          title: !Sub Sky Data API - ${Environment}
+          version: "1.0"
+        paths:
+          /:
+            x-amazon-apigateway-any-method:
+              produces:
+                - application/json
+              responses:
+                "200":
+                  description: "200 response"
+          /{proxy+}:
+            x-amazon-apigateway-any-method:
+              produces:
+                - application/json
+              parameters:
+                - name: proxy
+                  in: path
+                  required: true
+                  type: string
+              responses: {}
+
+  ApplicationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/sky-data-api-${Environment}
+      RetentionInDays: 30
+
+Outputs:
+  APIEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !Sub https://${SkyDataAPIGateway}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/
+    Export:
+      Name: !Sub SkyDataAPIEndpoint-${Environment}
+
+  FunctionArn:
+    Description: Lambda Function ARN
+    Value: !GetAtt SkyDataAPIFunction.Arn
+    Export:
+      Name: !Sub SkyDataAPIFunctionArn-${Environment}
+
+  FunctionName:
+    Description: Lambda Function Name
+    Value: !Ref SkyDataAPIFunction
+    Export:
+      Name: !Sub SkyDataAPIFunctionName-${Environment}
